@@ -38,7 +38,7 @@ def write_tile(
             "solar_zenith_angle": (("y", "x"), rng.uniform(0, 1, (H, W)).astype("f4")),
             "land_mask": (("y", "x"), np.zeros((H, W), "u1")),
         },
-        coords={"band": ALL_BANDS},
+        coords={"band": ALL_BANDS, "time": [f"2018-11-{1 + tile_ix % 28:02d} 07:20"]},
     ).to_netcdf(path(""))
 
     new_indices = era5_cells(tile_ix)

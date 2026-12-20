@@ -36,6 +36,7 @@ wandb = ["wandb>=0.17"]
 [project.scripts]
 cloudflow = "cloudflow.cli:app"
 cloudflow-train = "cloudflow.train:main"
+cloudflow-generate = "cloudflow.generate:main"
 
 [dependency-groups]
 dev = [
@@ -81,3 +82,4 @@ packages = ["src/cloudflow"]
 "src/cloudflow/stats/cams_stats.json" = "cloudflow/stats/cams_stats.json"
 "src/cloudflow/stats/modis_l2_stats.json" = "cloudflow/stats/modis_l2_stats.json"
 "src/cloudflow/conf/train.yaml" = "cloudflow/conf/train.yaml"
+"src/cloudflow/conf/generate.yaml" = "cloudflow/conf/generate.yaml"

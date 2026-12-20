@@ -121,6 +121,13 @@ def resolve_l2_nan_fill(
     return np.array(fill), tile_stats
 
 
+def _tile_time(ds: xr.Dataset) -> str:
+    """ISO observation time of a MODIS tile file (its ``time`` coordinate)."""
+    if "time" not in ds.coords or ds["time"].size == 0:
+        return ""
+    return np.datetime_as_string(np.datetime64(str(ds["time"].values.ravel()[0])), unit="s")
+
+
 class TileDataset(torch.utils.data.Dataset):
     """Preprocessed tiles as normalized training/evaluation samples.
 
@@ -134,7 +141,9 @@ class TileDataset(torch.utils.data.Dataset):
     * ``era52modis`` (H*W,) int64: ERA5 cell of every pixel;
     * ``metadata`` (n_meta, H, W) float32, only with
       ``data_info.load_modis_metadata``;
-    * ``tile_ix``: the tile index.
+    * ``tile_ix``: the tile index;
+    * ``time``: the observation time of the tile as an ISO string (seconds
+      precision), empty if the tile file has none.
 
     Normalization statistics default to the ones bundled with cloudflow; pass
     the ``*_stats_path`` arguments to use others.
@@ -223,6 +232,7 @@ class TileDataset(torch.utils.data.Dataset):
         with xr.open_dataset(self._modis_path(tile_ix)) as ds:
             modis = ds.sel(band=self.info.output_bands)
             rad = modis.Rad.values
+            time = _tile_time(ds)
             if self.info.load_modis_metadata:
                 sza = modis.solar_zenith_angle.values
                 land_mask = modis.land_mask.values
@@ -258,6 +268,7 @@ class TileDataset(torch.utils.data.Dataset):
             "era5": torch.from_numpy(padded_era5.astype(np.float32)),
             "era52modis": torch.from_numpy(era52modis),
             "tile_ix": tile_ix,
+            "time": time,
         }
         if self.info.load_modis_metadata:
             channels = [] if self.info.omit_solar_zenith_angle else [np.cos(sza)]

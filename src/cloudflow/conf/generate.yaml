@@ -1,0 +1,63 @@
+# Generation configuration of `cloudflow-generate`: ensembles of samples on a
+# preprocessed tile dataset (e.g. the validation or test set), e.g.
+#
+#   cloudflow-generate generation.io.ckpt=/runs/my_run \
+#       dataset.data_dir=/data/test generation.io.output_filename=/out/samples_test.nc
+#
+# The channel setup and normalization come from the checkpoint's
+# data_info.yaml; the output layout is described in
+# cloudflow/generation/writer.py (values are stored normalized).
+
+dataset:
+  data_dir: ???
+  # Tile directory (flat or sharded).
+  modis_stats_path: null
+  era5_stats_path: null
+  cams_stats_path: null
+  l2_stats_path: null
+  # Normalization statistics; null uses the statistics bundled with cloudflow.
+  max_unique_era5: 2048
+
+generation:
+  num_generations: null
+  # Number of tiles to generate on, in dataset order; null = all.
+  num_ensembles: 10
+  num_steps: 30
+  batch_size: 4
+  # Tiles per batch; all tiles of a batch share one crop.
+  crop_size: null
+  # null = the training crop size (data_info.yaml).
+  crop_seed: 42
+  # Seed of the crop offsets (per batch); null = unseeded.
+  noise_seed: 0
+  # Seed of the sampler noise (per batch); null = unseeded.
+  capture_z_atmos: false
+  # Store the compact z_atmos embedding and attention weights of every sample.
+  z_atmos_override_path: null
+  # Point-latents file replacing the z_atmos encoder (restricts generation
+  # to its tiles).
+  tile_ixs_path: null
+  # Point-latents file whose tile list (and order) is generated on.
+  io:
+    ckpt: ???
+    # A .mdlus file, a cooldown directory, a run's checkpoint directory or an
+    # hf://<owner>/<name> repo.
+    use_cooldown_checkpoint: true
+    # For a run directory: use the latest finished cooldown checkpoint
+    # (else the latest constant-LR checkpoint).
+    output_filename: ???
+    overwrite: false
+    # false: resume an existing output file after its last completed batch.
+    complevel: 1
+    # zlib level of the per-sample variables (lossless); 0 = none.
+  perf:
+    device: null
+    # null = cuda if available, else cpu.
+    torch_compile: false
+    num_workers: 4
+
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: outputs/generate/${now:%Y-%m-%d_%H-%M-%S}
