@@ -117,6 +117,29 @@ class DataInfo:
         """Number of conditioning channels the model expects."""
         return self.n_era5_channels + len(self.cams_variables) + len(self.metadata_channels)
 
+    def input_channels(self) -> list[dict]:
+        """Per-channel metadata of the conditioning, in order.
+
+        Each entry is ``{"name", "level", "auxiliary"}``; pressure-level
+        channels are named ``{variable}_{level}`` (variable-major), surface,
+        CAMS and MODIS metadata channels have an empty level. This is the
+        ``input_channels`` argument of the model (names as in corrdiff).
+        """
+        chans = [
+            {"name": f"{var}_{level}", "level": str(level), "auxiliary": False}
+            for var in self.era5_variables
+            for level in self.era5_levels
+        ]
+        surface = self.era5_surface_variables + self.cams_variables
+        if self.load_modis_metadata:
+            surface += [] if self.omit_solar_zenith_angle else ["solar_zenith_angle"]
+            surface += ["land_mask"]
+        return chans + [{"name": n, "level": "", "auxiliary": False} for n in surface]
+
+    def output_channels(self) -> list[str]:
+        """Names of the continuous output channels (L1 bands, then L2)."""
+        return [f"MODIS_Band_{b}" for b in self.output_bands] + list(self.modis_l2_channels)
+
     def to_dict(self) -> dict:
         return asdict(self)
 
