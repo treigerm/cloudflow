@@ -42,6 +42,10 @@ def sample(
     torch.Tensor
         Samples of shape ``(num_ensembles, C_out, H, W)`` on ``device``.
     """
+    if getattr(model, "nan_flow_in_channels", 0) or getattr(model, "nan_flow_out_channels", 0):
+        raise NotImplementedError(
+            "Sampling models with a discrete L2 NaN flow is not yet supported."
+        )
     if device is None:
         device = next(model.parameters()).device
     conditioning = conditioning.to(device)

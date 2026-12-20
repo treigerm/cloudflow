@@ -65,7 +65,9 @@ def sample_cmd(
     typer.echo(f"Writing {out}")
     out.parent.mkdir(parents=True, exist_ok=True)
     modis_stats_l1 = load_modis_stats(info.output_bands)
-    modis_stats_full = load_modis_stats(info.output_bands, info.modis_l2_channels or None)
+    modis_stats_full = load_modis_stats(
+        info.output_bands, info.modis_l2_channels or None, l2_bounds=info.l2_bounds
+    )
     era5_stats_d = load_era5_stats(info.era5_variables, info.era5_levels)
 
     # y_lr packs era5 channels first; pull only that slice for the writer.

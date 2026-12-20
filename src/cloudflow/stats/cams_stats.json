@@ -1,0 +1,7 @@
+{
+    "total_aerosol_optical_depth_550nm": {
+        "transform": "log",
+        "mean": -2.2047589690577833,
+        "std": 0.7323428555612373
+    }
+}

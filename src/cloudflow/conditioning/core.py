@@ -118,6 +118,13 @@ class Conditioning:
         """
         if not isinstance(data_info, DataInfo):
             data_info = load_data_info(data_info)
+        if data_info.era5_surface_variables or data_info.cams_variables:
+            raise NotImplementedError(
+                "Building the conditioning from a MODIS HDF is not yet supported for "
+                "models with ERA5 surface variables "
+                f"({data_info.era5_surface_variables}) or CAMS variables "
+                f"({data_info.cams_variables})."
+            )
 
         x_min, x_max, y_min, y_max = bounds
         crop_shape = (y_max - y_min, x_max - x_min)
@@ -146,16 +153,15 @@ class Conditioning:
         modis_norm = normalize_modis(modis_ds.Rad.values, modis_stats_l1)
         era5_norm = normalize_era5(era5_data, era5_stats)
 
-        metadata_parts: list[np.ndarray] = []
-        metadata_channel_names: list[str] = []
-        if not data_info.omit_solar_zenith_angle:
-            metadata_parts.append(np.cos(modis_ds.solar_zenith_angle.values).astype(np.float32))
-            metadata_channel_names.append("cos_solar_zenith_angle")
-        metadata_parts.append(modis_ds.land_mask.values.astype(np.float32))
-        metadata_channel_names.append("land_mask")
-        metadata = np.stack(metadata_parts, axis=0)
-
-        y_lr_np = np.concatenate([era5_norm, metadata], axis=0).astype(np.float32)
+        metadata_channel_names = data_info.metadata_channels
+        metadata_sources = {
+            "cos_solar_zenith_angle": lambda: np.cos(modis_ds.solar_zenith_angle.values),
+            "land_mask": lambda: modis_ds.land_mask.values,
+        }
+        parts = [era5_norm] + [
+            metadata_sources[name]().astype(np.float32)[None] for name in metadata_channel_names
+        ]
+        y_lr_np = np.concatenate(parts, axis=0).astype(np.float32)
         y_lr = torch.from_numpy(y_lr_np).unsqueeze(0)
         truth = torch.from_numpy(modis_norm.astype(np.float32)).unsqueeze(0)
 

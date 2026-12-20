@@ -34,6 +34,7 @@ dev = [
     "matplotlib>=3.8",
     "notebook>=7.0",
     "pre-commit>=3.7",
+    "pytest>=8.0",
     "ruff>=0.8",
 ]
 
@@ -69,3 +70,5 @@ packages = ["src/cloudflow"]
 [tool.hatch.build.targets.wheel.force-include]
 "src/cloudflow/stats/modis_band_stats.json" = "cloudflow/stats/modis_band_stats.json"
 "src/cloudflow/stats/era5_stats.json" = "cloudflow/stats/era5_stats.json"
+"src/cloudflow/stats/cams_stats.json" = "cloudflow/stats/cams_stats.json"
+"src/cloudflow/stats/modis_l2_stats.json" = "cloudflow/stats/modis_l2_stats.json"
