@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -27,12 +27,11 @@ class Conditioning:
     ----------
     y_lr
         Normalised conditioning tensor, shape ``(1, C_in, H, W)`` on the
-        target device. Channel order is ``[ERA5 vars × levels (var-major or
-        level-major depending on model.version2), surface metadata...]``.
+        target device. Channel order is ``[ERA5 vars × levels (variable-major),
+        ERA5 surface variables, CAMS variables, MODIS metadata...]``.
     era52modis
         Long tensor of shape ``(H*W,)`` mapping each MODIS pixel to its
-        nearest unique ERA5 cell. Used by compact attention. ``None`` when
-        the model was not trained with compact attention.
+        nearest unique ERA5 cell, used by the compact ERA5 attention.
     latitude, longitude
         Target-grid coordinates as ``(H, W)`` numpy arrays. Optional but
         recommended; written to the output NetCDF.
@@ -52,6 +51,9 @@ class Conditioning:
         comparison.
     solar_zenith_angle, land_mask
         Optional auxiliary ``(H, W)`` numpy arrays written to the output.
+    data_info
+        Metadata of the checkpoint the conditioning was built for; required
+        by :func:`cloudflow.sample`.
     """
 
     y_lr: torch.Tensor
@@ -65,6 +67,7 @@ class Conditioning:
     truth: torch.Tensor | None = None
     solar_zenith_angle: np.ndarray | None = None
     land_mask: np.ndarray | None = None
+    data_info: DataInfo | None = None
 
     @property
     def image_shape(self) -> tuple[int, int]:
@@ -177,20 +180,14 @@ class Conditioning:
             truth=truth,
             solar_zenith_angle=modis_ds.solar_zenith_angle.values,
             land_mask=modis_ds.land_mask.values,
+            data_info=data_info,
         )
 
     def to(self, device) -> Conditioning:
         """Return a copy with tensors moved to ``device``."""
-        return Conditioning(
+        return replace(
+            self,
             y_lr=self.y_lr.to(device),
             era52modis=None if self.era52modis is None else self.era52modis.to(device),
-            latitude=self.latitude,
-            longitude=self.longitude,
-            timestamp=self.timestamp,
-            era5_variables=self.era5_variables,
-            era5_levels=self.era5_levels,
-            metadata_channels=self.metadata_channels,
             truth=None if self.truth is None else self.truth.to(device),
-            solar_zenith_angle=self.solar_zenith_angle,
-            land_mask=self.land_mask,
         )
