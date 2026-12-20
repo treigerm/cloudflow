@@ -33,6 +33,14 @@ dependencies = [
 [project.optional-dependencies]
 wandb = ["wandb>=0.17"]
 cams = ["cdsapi>=0.7.7"]
+preprocessing = [
+    "cdsapi>=0.7.7",
+    "pandas>=2.1",
+    "pyhdf>=0.11",
+    "requests>=2.31",
+    "timm>=1.0.19",
+    "tqdm>=4.66",
+]
 
 [project.scripts]
 cloudflow = "cloudflow.cli:app"

@@ -1,5 +1,7 @@
 """MODIS L1B HDF ingest."""
 
+import contextlib
+
 import cartopy.feature as cfeature
 import numpy as np
 import pandas as pd
@@ -7,6 +9,8 @@ import shapely.geometry
 import shapely.vectorized
 import xarray as xr
 from satpy import Scene
+
+from .destripe import destriped_copy
 
 MODIS_WAVELENGTHS = {
     "1": 0.645,
@@ -108,8 +112,12 @@ def load_modis_data(
     hdf_path: str,
     bounds: tuple[int, int, int, int],
     output_bands: list[str],
+    destripe: bool = False,
 ) -> tuple[xr.Dataset, str]:
     """Load a MODIS HDF granule, crop, orient, and add a land mask.
+
+    With ``destripe`` the thermal bands are destriped first (see
+    :mod:`cloudflow.conditioning.destripe`; needs ``modis-destripe``).
 
     Returns
     -------
@@ -122,11 +130,15 @@ def load_modis_data(
     """
     x_min, x_max, y_min, y_max = bounds
 
-    ds = preprocess_fn_radiances([hdf_path])
-    ds = ds.sel(band=list(output_bands))
-    ds = ds.isel(x=slice(x_min, x_max), y=slice(y_min, y_max))
-    ds = ds.reset_coords(["latitude", "longitude"])
-    ds = ds.compute()
+    with contextlib.ExitStack() as stack:
+        read_path = hdf_path
+        if destripe:
+            read_path, _ = stack.enter_context(destriped_copy(hdf_path))
+        ds = preprocess_fn_radiances([read_path])
+        ds = ds.sel(band=list(output_bands))
+        ds = ds.isel(x=slice(x_min, x_max), y=slice(y_min, y_max))
+        ds = ds.reset_coords(["latitude", "longitude"])
+        ds = ds.compute()
 
     land_mask = create_land_mask_cartopy(ds, resolution="110m")
     ds["land_mask"] = (("y", "x"), land_mask)

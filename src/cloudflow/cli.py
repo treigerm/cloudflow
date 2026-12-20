@@ -46,6 +46,13 @@ def sample_cmd(
         ),
     ),
     era5_zarr: str = typer.Option(ARCO_ERA5_URL, help="ERA5 zarr store (ARCO-ERA5 layout)."),
+    destripe: bool = typer.Option(
+        True,
+        help=(
+            "Destripe the thermal bands of the truth as in the training tiles (needs the "
+            "GPL-licensed modis-destripe package)."
+        ),
+    ),
     ensembles: int = typer.Option(10, help="Number of ensemble members."),
     steps: int = typer.Option(30, help="ODE integration steps."),
     seed: int | None = typer.Option(None, help="RNG seed for initial noise."),
@@ -63,6 +70,7 @@ def sample_cmd(
         data_info=info,
         bounds=bounds_t,
         cams_path=cams,
+        destripe=destripe,
         zarr_url=era5_zarr,
     )
 
@@ -76,7 +84,8 @@ def sample_cmd(
         samples,
         attrs={
             "hdf_path": str(modis_hdf),
-            "truth_source": "MODIS L1B radiances as read from hdf_path (not destriped)",
+            "truth_source": "MODIS L1B radiances of hdf_path"
+            + (", destriped" if destripe else " (not destriped)"),
             "bounds": bounds,
             "checkpoint": str(ckpt),
             "cams_path": None if cams is None else str(cams),

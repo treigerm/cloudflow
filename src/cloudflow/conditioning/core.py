@@ -232,6 +232,7 @@ class Conditioning:
         data_info: DataInfo | str | Path,
         bounds: tuple[int, int, int, int],
         cams_path: str | Path | None = None,
+        destripe: bool = True,
         zarr_url: str = ARCO_ERA5_URL,
         zarr_storage_options: dict | None = None,
         modis_stats_path: str | None = None,
@@ -257,10 +258,10 @@ class Conditioning:
         The crop must lie over the ocean if the model uses sea surface
         temperature.
 
-        The ground truth (``truth``) holds the radiances of the granule as
-        read; the training tiles of the released model were destriped (thermal
-        bands), so its truth of the same scene differs in bands 29, 31, 32.
-        The conditioning does not depend on the radiances.
+        With ``destripe`` (default) the thermal bands of the ground truth
+        (``truth``) are destriped as in the training tiles of the released
+        model; this needs the separate GPL-licensed ``modis-destripe``
+        package. The conditioning does not depend on the radiances.
         """
         if not isinstance(data_info, DataInfo):
             data_info = load_data_info(data_info)
@@ -283,7 +284,9 @@ class Conditioning:
                 f"Adjust bounds so that both side lengths equal crop_size."
             )
 
-        modis_ds, timestamp = load_modis_data(hdf_path, bounds, data_info.output_bands)
+        modis_ds, timestamp = load_modis_data(
+            hdf_path, bounds, data_info.output_bands, destripe=destripe
+        )
         latitude = modis_ds.latitude.values
         longitude = modis_ds.longitude.values
         era5 = load_era5_data(
