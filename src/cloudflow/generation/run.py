@@ -21,10 +21,10 @@ import yaml
 from omegaconf import DictConfig, OmegaConf
 
 from ..api import generate_samples
-from ..checkpoint import HF_PREFIX, DataInfo, load_model
+from ..checkpoint import HF_PREFIX, load_model
 from ..data import TileDataset, prepare_batch
 from ..flow import apply_nan_states
-from ..normalization import CAMS_TRANSFORMS
+from ..normalization import normalization_constants
 from ..training.checkpoints import PROTECTED_FILENAME, protect_checkpoint
 from ..training.schedule import (
     COOLDOWN_MARKER,
@@ -32,7 +32,11 @@ from ..training.schedule import (
     latest_trunk_checkpoint,
 )
 from .point_latents import PointLatents, point_latents_to_pixels, read_tile_ixs
-from .writer import SamplesNetCDFWriter, write_projection, write_z_atmos
+from .writer import (
+    SamplesNetCDFWriter,
+    write_projection,
+    write_z_atmos,
+)
 
 logger = logging.getLogger("cloudflow.generate")
 
@@ -72,21 +76,6 @@ def crop_offset_for_batch(crop_seed: int, batch_idx: int, h: int, w: int, crop_s
     i = int(rng.integers(0, h - crop_size + 1))
     j = int(rng.integers(0, w - crop_size + 1))
     return i, j
-
-
-def _normalization(dataset: TileDataset, info: DataInfo):
-    """Per-channel normalization constants written to the output file."""
-    l2 = info.modis_l2_channels
-    out_min = list(dataset.modis_stats["min"]) + [dataset.l2_bounds[c].min for c in l2]
-    out_max = list(dataset.modis_stats["max"]) + [dataset.l2_bounds[c].max for c in l2]
-    in_mean = list(dataset.era5_stats["mean"])
-    in_std = list(dataset.era5_stats["std"])
-    transform = ["none"] * len(in_mean)
-    if info.cams_variables:
-        in_mean += list(dataset.cams_stats["mean"])
-        in_std += list(dataset.cams_stats["std"])
-        transform += [CAMS_TRANSFORMS[v] for v in info.cams_variables]
-    return out_min, out_max, in_mean, in_std, transform
 
 
 def _attr(f, name):
@@ -245,7 +234,11 @@ def generate(cfg: DictConfig) -> None:
             max_compact_spatial=dataset.max_unique_era5,
             complevel=int(io.complevel),
         )
-        writer.write_normalization(*_normalization(dataset, info))
+        writer.write_normalization(
+            *normalization_constants(
+                info, dataset.modis_stats, dataset.l2_bounds, dataset.era5_stats, dataset.cams_stats
+            )
+        )
     f.cfg = OmegaConf.to_yaml(cfg)
     f.data_info = yaml.safe_dump(info.to_dict(), sort_keys=False)
     f.checkpoint = ckpt_path

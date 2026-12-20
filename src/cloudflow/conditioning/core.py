@@ -10,25 +10,31 @@ import torch
 
 from ..checkpoint import DataInfo, load_data_info
 from ..normalization import (
+    load_cams_stats,
     load_era5_stats,
     load_modis_stats,
+    normalization_constants,
+    normalize_cams,
     normalize_era5,
     normalize_modis,
+    resolve_l2_bounds,
 )
-from .era5 import load_era5_data
+from .cams import AOD_VARIABLE, cams_on_era5_cells, open_cams
+from .era5 import ARCO_ERA5_URL, ERA5Columns, load_era5_data
 from .modis import load_modis_data
 
 
 @dataclass
 class Conditioning:
-    """A single ERA5+metadata conditioning context bound to a target grid.
+    """A single ERA5 (+ CAMS + metadata) conditioning context bound to a target grid.
 
     Attributes
     ----------
     y_lr
         Normalised conditioning tensor, shape ``(1, C_in, H, W)`` on the
         target device. Channel order is ``[ERA5 vars × levels (variable-major),
-        ERA5 surface variables, CAMS variables, MODIS metadata...]``.
+        ERA5 surface variables, CAMS variables, MODIS metadata...]``; all but
+        the metadata channels are constant within ERA5 cells.
     era52modis
         Long tensor of shape ``(H*W,)`` mapping each MODIS pixel to its
         nearest unique ERA5 cell, used by the compact ERA5 attention.
@@ -54,6 +60,11 @@ class Conditioning:
     data_info
         Metadata of the checkpoint the conditioning was built for; required
         by :func:`cloudflow.sample`.
+    normalization
+        Normalization constants of the outputs and compact inputs (the
+        arguments of
+        :meth:`cloudflow.generation.SamplesNetCDFWriter.write_normalization`);
+        set by the constructors, used to write the output file.
     """
 
     y_lr: torch.Tensor
@@ -68,6 +79,7 @@ class Conditioning:
     solar_zenith_angle: np.ndarray | None = None
     land_mask: np.ndarray | None = None
     data_info: DataInfo | None = None
+    normalization: tuple | None = None
 
     @property
     def image_shape(self) -> tuple[int, int]:
@@ -98,35 +110,167 @@ class Conditioning:
     # ------------------------------------------------------------------
 
     @classmethod
+    def from_columns(
+        cls,
+        data_info: DataInfo,
+        era5: ERA5Columns,
+        cams: np.ndarray | None = None,
+        metadata: dict[str, np.ndarray] | None = None,
+        radiances: np.ndarray | None = None,
+        latitude: np.ndarray | None = None,
+        longitude: np.ndarray | None = None,
+        timestamp: str | None = None,
+        modis_stats_path: str | None = None,
+        era5_stats_path: str | None = None,
+        cams_stats_path: str | None = None,
+    ) -> Conditioning:
+        """Build a Conditioning from raw (physical) inputs on a MODIS crop.
+
+        Normalizes exactly as the training data loader does.
+
+        Parameters
+        ----------
+        era5
+            ERA5 columns (pressure-level, then surface variables of
+            ``data_info``) on the unique cells under the crop.
+        cams
+            (V_cams, P) raw CAMS values on the same cells; required if
+            ``data_info.cams_variables``.
+        metadata
+            (H, W) per-pixel arrays: ``solar_zenith_angle`` (radians) and
+            ``land_mask``; required if ``data_info.load_modis_metadata``.
+        radiances
+            Optional (C_l1, H, W) MODIS L1 radiances of ``data_info.output_bands``
+            (the ground truth).
+        *_stats_path
+            Normalization statistics; the bundled statistics by default.
+        """
+        H, W = latitude.shape if latitude is not None else (data_info.crop_size,) * 2
+        if era5.era52modis.shape != (H * W,):
+            raise ValueError(f"era52modis has shape {era5.era52modis.shape}, expected ({H * W},)")
+        values = np.asarray(era5.values)
+        if values.shape[0] != data_info.n_era5_channels:
+            raise ValueError(
+                f"{values.shape[0]} ERA5 channels, data_info expects {data_info.n_era5_channels}"
+            )
+        if not np.isfinite(values).all():
+            bad = [
+                ch["name"]
+                for ch, row in zip(data_info.input_channels(), values, strict=False)
+                if not np.isfinite(row).all()
+            ]
+            raise ValueError(
+                f"Non-finite ERA5 inputs in {bad}. The model was trained on tiles with finite "
+                f"inputs only (e.g. sea_surface_temperature is undefined over land): choose a "
+                f"crop over the ocean."
+            )
+        era5_stats = load_era5_stats(
+            data_info.era5_variables,
+            data_info.era5_levels,
+            data_info.era5_surface_variables,
+            stats_path=era5_stats_path,
+        )
+        compact = normalize_era5(values, era5_stats)
+        cams_stats = None
+        if data_info.cams_variables:
+            if cams is None:
+                raise ValueError(
+                    f"The model is conditioned on CAMS {data_info.cams_variables}: pass the "
+                    f"CAMS values"
+                )
+            cams_stats = load_cams_stats(data_info.cams_variables, stats_path=cams_stats_path)
+            cams_norm = normalize_cams(np.asarray(cams), data_info.cams_variables, cams_stats)
+            compact = np.concatenate([compact, cams_norm], axis=0)
+        compact = compact.astype(np.float32)
+
+        parts = [compact[:, era5.era52modis].reshape(-1, H, W)]
+        metadata = metadata or {}
+        if data_info.load_modis_metadata:
+            sources = {
+                "cos_solar_zenith_angle": lambda: np.cos(metadata["solar_zenith_angle"]),
+                "land_mask": lambda: metadata["land_mask"],
+            }
+            parts += [
+                sources[name]().astype(np.float32)[None] for name in data_info.metadata_channels
+            ]
+        y_lr = torch.from_numpy(np.concatenate(parts, axis=0)).unsqueeze(0)
+
+        modis_stats = load_modis_stats(data_info.output_bands, stats_path=modis_stats_path)
+        normalization = normalization_constants(
+            data_info,
+            modis_stats,
+            resolve_l2_bounds(data_info.l2_bounds),
+            era5_stats,
+            cams_stats,
+        )
+        truth = None
+        if radiances is not None:
+            truth = torch.from_numpy(
+                normalize_modis(radiances, modis_stats).astype(np.float32)
+            ).unsqueeze(0)
+
+        return cls(
+            y_lr=y_lr,
+            era52modis=torch.from_numpy(np.asarray(era5.era52modis)).long(),
+            latitude=latitude,
+            longitude=longitude,
+            timestamp=timestamp,
+            era5_variables=list(data_info.era5_variables),
+            era5_levels=list(data_info.era5_levels),
+            metadata_channels=data_info.metadata_channels,
+            truth=truth,
+            solar_zenith_angle=metadata.get("solar_zenith_angle"),
+            land_mask=metadata.get("land_mask"),
+            data_info=data_info,
+            normalization=normalization,
+        )
+
+    @classmethod
     def from_modis_hdf(
         cls,
         hdf_path: str,
         data_info: DataInfo | str | Path,
         bounds: tuple[int, int, int, int],
-        zarr_url: str = "gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3",
+        cams_path: str | Path | None = None,
+        zarr_url: str = ARCO_ERA5_URL,
         zarr_storage_options: dict | None = None,
+        modis_stats_path: str | None = None,
+        era5_stats_path: str | None = None,
+        cams_stats_path: str | None = None,
     ) -> Conditioning:
-        """Build a Conditioning by ingesting MODIS + fetching ERA5 on the fly.
+        """Build a Conditioning by ingesting MODIS and fetching ERA5 (and CAMS).
 
-        Reproduces the paper inference pipeline: reads a MODIS L1B HDF
-        granule, crops to ``bounds = (x_min, x_max, y_min, y_max)``, builds a
-        land mask, fetches ERA5 from the ARCO-ERA5 zarr at the nearest hour,
-        and colocates each MODIS pixel to its nearest ERA5 cell.
+        Reads a MODIS L1B HDF granule, crops it to
+        ``bounds = (x_min, x_max, y_min, y_max)`` and rotates the crop by 180
+        degrees (as the training tiles), fetches ERA5 from the ARCO-ERA5 zarr
+        store at the observation time floored to the hour, and assigns every
+        pixel its nearest ERA5 cell. Models conditioned on CAMS aerosol optical
+        depth need the CAMS EAC4 analyses bracketing the observation time in
+        ``cams_path`` (a netCDF file from the Atmosphere Data Store, e.g. from
+        :func:`cloudflow.conditioning.download_cams_eac4`, or a Zarr store).
 
         ``data_info`` may be a :class:`DataInfo` or a path to a
-        ``data_info.yaml`` file (which is loaded eagerly). Everything that
-        depends on the trained model — ERA5 variables and levels, MODIS
-        output bands, optional L2 channels, and whether the surface metadata
-        includes ``cos(solar_zenith_angle)`` — comes from there.
+        ``data_info.yaml`` file. Everything that depends on the trained model
+        (ERA5 variables, levels and surface variables, CAMS variables, MODIS
+        bands, metadata channels) comes from there.
+
+        The crop must lie over the ocean if the model uses sea surface
+        temperature.
+
+        The ground truth (``truth``) holds the radiances of the granule as
+        read; the training tiles of the released model were destriped (thermal
+        bands), so its truth of the same scene differs in bands 29, 31, 32.
+        The conditioning does not depend on the radiances.
         """
         if not isinstance(data_info, DataInfo):
             data_info = load_data_info(data_info)
-        if data_info.era5_surface_variables or data_info.cams_variables:
-            raise NotImplementedError(
-                "Building the conditioning from a MODIS HDF is not yet supported for "
-                "models with ERA5 surface variables "
-                f"({data_info.era5_surface_variables}) or CAMS variables "
-                f"({data_info.cams_variables})."
+        unsupported = set(data_info.cams_variables) - {AOD_VARIABLE}
+        if unsupported:
+            raise NotImplementedError(f"CAMS variables {sorted(unsupported)} are not supported")
+        if data_info.cams_variables and cams_path is None:
+            raise ValueError(
+                f"The model is conditioned on CAMS {data_info.cams_variables}: pass cams_path, "
+                f"a CAMS EAC4 file covering the observation time"
             )
 
         x_min, x_max, y_min, y_max = bounds
@@ -140,47 +284,38 @@ class Conditioning:
             )
 
         modis_ds, timestamp = load_modis_data(hdf_path, bounds, data_info.output_bands)
-        era5_data, era52modis = load_era5_data(
+        latitude = modis_ds.latitude.values
+        longitude = modis_ds.longitude.values
+        era5 = load_era5_data(
             timestamp,
-            modis_ds.latitude.values,
-            modis_ds.longitude.values,
+            latitude,
+            longitude,
             data_info.era5_variables,
             data_info.era5_levels,
+            data_info.era5_surface_variables,
             zarr_url=zarr_url,
             zarr_storage_options=zarr_storage_options,
         )
+        cams = None
+        if data_info.cams_variables:
+            cams_da = open_cams(cams_path)
+            cams = cams_on_era5_cells(cams_da, timestamp, era5.latitude, era5.longitude)[None]
 
-        modis_stats_l1 = load_modis_stats(data_info.output_bands)
-        era5_stats = load_era5_stats(data_info.era5_variables, data_info.era5_levels)
-
-        modis_norm = normalize_modis(modis_ds.Rad.values, modis_stats_l1)
-        era5_norm = normalize_era5(era5_data, era5_stats)
-
-        metadata_channel_names = data_info.metadata_channels
-        metadata_sources = {
-            "cos_solar_zenith_angle": lambda: np.cos(modis_ds.solar_zenith_angle.values),
-            "land_mask": lambda: modis_ds.land_mask.values,
-        }
-        parts = [era5_norm] + [
-            metadata_sources[name]().astype(np.float32)[None] for name in metadata_channel_names
-        ]
-        y_lr_np = np.concatenate(parts, axis=0).astype(np.float32)
-        y_lr = torch.from_numpy(y_lr_np).unsqueeze(0)
-        truth = torch.from_numpy(modis_norm.astype(np.float32)).unsqueeze(0)
-
-        return cls(
-            y_lr=y_lr,
-            era52modis=torch.from_numpy(era52modis).long(),
-            latitude=modis_ds.latitude.values,
-            longitude=modis_ds.longitude.values,
+        return cls.from_columns(
+            data_info,
+            era5,
+            cams=cams,
+            metadata={
+                "solar_zenith_angle": modis_ds.solar_zenith_angle.values,
+                "land_mask": modis_ds.land_mask.values,
+            },
+            radiances=modis_ds.Rad.values,
+            latitude=latitude,
+            longitude=longitude,
             timestamp=timestamp,
-            era5_variables=list(data_info.era5_variables),
-            era5_levels=list(data_info.era5_levels),
-            metadata_channels=metadata_channel_names,
-            truth=truth,
-            solar_zenith_angle=modis_ds.solar_zenith_angle.values,
-            land_mask=modis_ds.land_mask.values,
-            data_info=data_info,
+            modis_stats_path=modis_stats_path,
+            era5_stats_path=era5_stats_path,
+            cams_stats_path=cams_stats_path,
         )
 
     def to(self, device) -> Conditioning:

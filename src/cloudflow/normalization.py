@@ -224,3 +224,28 @@ def load_l2_stats(stats_path: str | None = None) -> dict:
     """Dataset-wide L2 statistics (mean/min/max in physical units per channel),
     used to resolve statistic-based L2 NaN fill values."""
     return _load_json("modis_l2_stats.json", stats_path)
+
+
+# ----------------------------------------------------------------------------
+# Output files
+# ----------------------------------------------------------------------------
+
+
+def normalization_constants(info, modis_stats, l2_bounds, era5_stats, cams_stats=None):
+    """Arguments of :meth:`cloudflow.generation.SamplesNetCDFWriter.write_normalization`.
+
+    ``info`` is the checkpoint's DataInfo, ``modis_stats`` the L1 band stats
+    (:func:`load_modis_stats` of ``info.output_bands``), ``l2_bounds`` the resolved L2 bounds, ``era5_stats``
+    and ``cams_stats`` the stats of the compact input channels.
+    """
+    l2 = info.modis_l2_channels
+    out_min = list(modis_stats["min"][: len(info.output_bands)]) + [l2_bounds[c].min for c in l2]
+    out_max = list(modis_stats["max"][: len(info.output_bands)]) + [l2_bounds[c].max for c in l2]
+    in_mean = list(era5_stats["mean"])
+    in_std = list(era5_stats["std"])
+    transform = ["none"] * len(in_mean)
+    if info.cams_variables:
+        in_mean += list(cams_stats["mean"])
+        in_std += list(cams_stats["std"])
+        transform += [CAMS_TRANSFORMS[v] for v in info.cams_variables]
+    return out_min, out_max, in_mean, in_std, transform

@@ -32,6 +32,7 @@ dependencies = [
 
 [project.optional-dependencies]
 wandb = ["wandb>=0.17"]
+cams = ["cdsapi>=0.7.7"]
 
 [project.scripts]
 cloudflow = "cloudflow.cli:app"

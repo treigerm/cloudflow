@@ -1,102 +1,93 @@
-"""Output writer for cloudflow generations."""
+"""Output file of :func:`cloudflow.sample`.
 
+Writes one conditioning and its ensemble in the layout of the generation
+command (see :mod:`cloudflow.generation.writer`): normalized values with the
+normalization constants needed by :func:`cloudflow.generation.denormalize`.
+The file has one sample with ``tile_ix``/``crop_i``/``crop_j`` = -1 (not a
+tile) and additionally ``latitude``/``longitude`` (sample, y, x).
+"""
+
+from pathlib import Path
+
+import netCDF4 as nc
 import numpy as np
-import xarray as xr
+import torch
+import yaml
 
-from .normalization import denormalize_era5, denormalize_modis
+from .compact import compute_compact_indices
+from .conditioning import Conditioning
+from .generation.writer import SamplesNetCDFWriter
 
 
-def save_samples_netcdf(
-    path: str,
-    image_out: np.ndarray,
-    image_tar: np.ndarray | None,
-    era5_data: np.ndarray,
-    modis_stats: dict,
-    modis_stats_l1: dict,
-    era5_stats: dict,
-    latitude: np.ndarray,
-    longitude: np.ndarray,
-    solar_zenith_angle: np.ndarray | None,
-    land_mask: np.ndarray | None,
-    timestamp: str | None,
-    era5_variables: list[str],
-    era5_levels: list[int],
-    output_bands: list[str],
-    modis_l2_channels: list[str] | None = None,
-    extra_attrs: dict | None = None,
+def _iso_time(timestamp: str | None) -> str:
+    if not timestamp:
+        return ""
+    return np.datetime_as_string(np.datetime64(str(timestamp).replace(" ", "T")), unit="s")
+
+
+def save_samples(
+    path: str | Path,
+    conditioning: Conditioning,
+    samples: torch.Tensor,
+    attrs: dict | None = None,
+    complevel: int = 1,
 ) -> None:
-    """Write predictions, ground truth, and conditioning to a NetCDF file.
+    """Write ``samples`` (E, C_out, H, W) generated from ``conditioning`` to
+    ``path``, overwriting it.
 
-    All arrays are passed in *normalised* form (the convention used inside the
-    sampling code) and are de-normalised here so downstream tools see physical
-    units.
-
-    Parameters
-    ----------
-    path
-        Output file path.
-    image_out
-        Generated samples, shape ``(E, C_all, H, W)``, normalised.
-    image_tar
-        Optional ground truth, shape ``(1, C_l1, H, W)`` or ``(C_l1, H, W)``,
-        normalised (L1 bands only).
-    era5_data
-        Normalised ERA5 conditioning, shape ``(C_era5, H, W)``.
-    modis_stats, modis_stats_l1, era5_stats
-        Stats dicts returned by :mod:`cloudflow.normalization`.
-    latitude, longitude
-        Coordinate arrays, shape ``(H, W)``.
-    solar_zenith_angle, land_mask
-        Optional auxiliary 2-D arrays for context.
-    timestamp
-        Observation timestamp (stored as a global attribute).
-    era5_variables, era5_levels, output_bands, modis_l2_channels
-        Channel metadata used to build coordinate labels.
-    extra_attrs
-        Additional global attributes to attach (e.g. source file paths).
+    The truth holds the MODIS L1 radiances of the conditioning, if any; the L2
+    truth is NaN (not available). ``attrs`` are written as global attributes.
     """
-    image_out_denorm = np.stack(
-        [denormalize_modis(image_out[i], modis_stats) for i in range(image_out.shape[0])]
-    )
-    era5_denorm = denormalize_era5(era5_data, era5_stats)
-
-    num_levels = len(era5_levels)
-    truth_channel_names = list(output_bands)
-    pred_channel_names = list(output_bands) + list(modis_l2_channels or [])
-
-    data_vars = {
-        "prediction": (("ensemble", "pred_channel", "y", "x"), image_out_denorm),
-    }
-    if image_tar is not None:
-        if image_tar.ndim == 4:
-            image_tar = image_tar[0]
-        data_vars["truth"] = (
-            ("truth_channel", "y", "x"),
-            denormalize_modis(image_tar, modis_stats_l1),
+    info = conditioning.data_info
+    if info is None or conditioning.normalization is None:
+        raise ValueError(
+            "The conditioning has no data_info/normalization: build it with "
+            "Conditioning.from_modis_hdf or Conditioning.from_columns"
         )
-    if solar_zenith_angle is not None:
-        data_vars["solar_zenith_angle"] = (("y", "x"), solar_zenith_angle)
-    if land_mask is not None:
-        data_vars["land_mask"] = (("y", "x"), land_mask)
+    samples = samples.detach().cpu().numpy()
+    H, W = conditioning.image_shape
+    n_out = len(info.output_channels())
+    if samples.shape[1:] != (n_out, H, W):
+        raise ValueError(f"samples have shape {samples.shape}, expected (E, {n_out}, {H}, {W})")
 
-    for i, var_name in enumerate(era5_variables):
-        var_data = era5_denorm[i * num_levels : (i + 1) * num_levels]
-        data_vars[var_name] = (("level", "y", "x"), var_data)
+    truth = np.full((n_out, H, W), np.nan, dtype=np.float32)
+    if conditioning.truth is not None:
+        l1 = conditioning.truth[0].cpu().numpy()
+        truth[: len(l1)] = l1
+    inputs = conditioning.y_lr[0].cpu().numpy()
+    rep, inv = compute_compact_indices(conditioning.era52modis.cpu().reshape(1, -1))
+    n_unique = int(inv.max()) + 1
+    n_compact = info.n_input_channels - len(info.metadata_channels)
 
-    coords = {
-        "latitude": (("y", "x"), latitude),
-        "longitude": (("y", "x"), longitude),
-        "ensemble": np.arange(image_out.shape[0]),
-        "truth_channel": truth_channel_names,
-        "pred_channel": pred_channel_names,
-        "level": era5_levels,
-    }
-
-    attrs = {}
-    if timestamp is not None:
-        attrs["timestamp"] = timestamp
-    if extra_attrs:
-        attrs.update(extra_attrs)
-
-    ds = xr.Dataset(data_vars, coords=coords, attrs=attrs)
-    ds.to_netcdf(path)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with nc.Dataset(path, "w") as f:
+        writer = SamplesNetCDFWriter(
+            f,
+            (H, W),
+            [c["name"] for c in info.input_channels()],
+            info.output_channels(),
+            n_compact,
+            n_unique,
+            complevel=complevel,
+        )
+        writer.write_normalization(*conditioning.normalization)
+        writer.write_sample(
+            0,
+            _iso_time(conditioning.timestamp),
+            -1,
+            (-1, -1),
+            truth,
+            samples,
+            inputs,
+            compact_representative=rep[0, :n_unique].numpy(),
+            compact_inverse=inv[0].numpy(),
+        )
+        for name in ("latitude", "longitude"):
+            values = getattr(conditioning, name)
+            if values is not None:
+                f.createVariable(name, "f4", ("sample", "y", "x"))[0] = values
+        f.data_info = yaml.safe_dump(info.to_dict(), sort_keys=False)
+        for key, value in (attrs or {}).items():
+            if value is not None:
+                setattr(f, key, value)
