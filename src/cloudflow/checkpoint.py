@@ -64,8 +64,6 @@ class DataInfo:
         appended to the conditioning.
     omit_solar_zenith_angle
         With ``load_modis_metadata``, leave out the solar zenith angle channel.
-    destriped
-        Whether the training tiles were destriped.
     """
 
     era5_variables: list[str]
@@ -81,7 +79,6 @@ class DataInfo:
     cot_saturated_state: bool = False
     load_modis_metadata: bool = False
     omit_solar_zenith_angle: bool = False
-    destriped: bool = False
 
     def __post_init__(self):
         if self.l2_nan_mode not in L2_NAN_MODES:
@@ -171,7 +168,6 @@ def _data_info_from_mapping(d: dict) -> DataInfo:
         cot_saturated_state=bool(d.get("cot_saturated_state", False)),
         load_modis_metadata=bool(d.get("load_modis_metadata", False)),
         omit_solar_zenith_angle=bool(d.get("omit_solar_zenith_angle", False)),
-        destriped=bool(d.get("destriped", False)),
     )
 
 
@@ -179,7 +175,8 @@ def load_data_info(path: str | Path) -> DataInfo:
     """Parse a ``data_info.yaml`` file into a :class:`DataInfo`.
 
     Required keys: ``era5_variables``, ``era5_levels``, ``output_bands``,
-    ``crop_size``. All other fields of :class:`DataInfo` are optional.
+    ``crop_size``. All other fields of :class:`DataInfo` are optional; keys
+    that are not fields (e.g. corrdiff's ``destriped``) are ignored.
     """
     with open(path) as f:
         d = yaml.safe_load(f)

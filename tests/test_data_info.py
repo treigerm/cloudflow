@@ -39,7 +39,7 @@ TRAINING_CONFIG = {
         "image_shape": [256, 256],
         "cams_variables": ["total_aerosol_optical_depth_550nm"],
         "load_modis_metadata": False,
-        "destriped": False,
+        "destriped": False,  # legacy key, ignored
         "cot_saturated_state": True,
     },
     "training": {"hp": {"crop_size": 128}},
@@ -95,3 +95,13 @@ def test_validation(kwargs, match):
     base = dict(era5_variables=["temperature"], era5_levels=[500], output_bands=["1"], crop_size=8)
     with pytest.raises(ValueError, match=match):
         DataInfo(**base, **kwargs)
+
+
+def test_legacy_destriped_key_is_ignored(tmp_path):
+    path = tmp_path / "data_info.yaml"
+    path.write_text(
+        "era5_variables: [temperature]\nera5_levels: [500]\noutput_bands: ['1']\n"
+        "crop_size: 8\ndestriped: true\n"
+    )
+    info = load_data_info(path)
+    assert not hasattr(info, "destriped")

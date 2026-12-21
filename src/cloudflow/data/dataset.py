@@ -3,9 +3,8 @@
 A tile directory holds, per tile index ``idx`` (flat or sharded, see
 :mod:`cloudflow.data.tile_layout`):
 
-* ``{idx}.nc`` (or ``{idx}_destriped.nc``): MODIS L1B radiances ``Rad``
-  (band, y, x) with ``band`` labels, plus ``solar_zenith_angle`` and
-  ``land_mask`` (y, x);
+* ``{idx}.nc``: MODIS L1B radiances ``Rad`` (band, y, x) with ``band``
+  labels, plus ``solar_zenith_angle`` and ``land_mask`` (y, x);
 * ``{idx}_era5.nc``: ERA5 profiles on the tile's unique ERA5 cells — pressure
   level variables (level, dim_0), surface variables (dim_0) — and
   ``new_indices`` (modis_pixels,), the ERA5 cell of every MODIS pixel
@@ -224,8 +223,7 @@ class TileDataset(torch.utils.data.Dataset):
         return self._image_shape
 
     def _modis_path(self, tile_ix: int) -> Path:
-        suffix = "_destriped" if self.info.destriped else ""
-        return tile_path(self.data_dir, tile_ix, suffix, self._shard_size)
+        return tile_path(self.data_dir, tile_ix, "", self._shard_size)
 
     def __getitem__(self, index: int) -> dict:
         tile_ix = self.valid_ixs[index]

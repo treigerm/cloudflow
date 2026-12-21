@@ -62,7 +62,6 @@ dataset:
   # Third discrete state for saturated COT pixels (COT == 150).
   load_modis_metadata: false
   omit_solar_zenith_angle: false
-  destriped: false
 
 validation:
   data_dir: null

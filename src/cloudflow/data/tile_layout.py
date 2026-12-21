@@ -68,9 +68,9 @@ def shard_dir(data_dir: str | Path, tile_ix: int, shard_size: int) -> Path:
 def tile_path(data_dir: str | Path, tile_ix: int, suffix: str = "", shard_size=_UNSET) -> Path:
     """Path of ``f"{tile_ix}{suffix}.nc"`` under ``data_dir`` in the declared layout.
 
-    ``suffix`` is e.g. ``""``, ``"_era5"``, ``"_clouds"``, ``"_cams"`` or
-    ``"_destriped"``. ``shard_size`` is the cached result of
-    :func:`read_layout` (None = flat); if not passed, the marker is read.
+    ``suffix`` is e.g. ``""``, ``"_era5"``, ``"_clouds"`` or ``"_cams"``.
+    ``shard_size`` is the cached result of :func:`read_layout` (None = flat);
+    if not passed, the marker is read.
     """
     if shard_size is _UNSET:
         shard_size = read_layout(data_dir)
